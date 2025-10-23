@@ -1,0 +1,931 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gerador de Ficha Técnica de Radioterapia</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        // Suppress a specific, non-critical message from the dcmjs library that can clutter the console.
+        // This script is placed first in the <head> to run before any other library.
+        const originalConsole = {
+            log: console.log,
+            warn: console.warn,
+            error: console.error,
+            info: console.info,
+        };
+
+        const suppressDcmjsMessage = (...args) => {
+            try {
+                const messageString = args.map(arg => typeof arg === 'object' && arg !== null ? JSON.stringify(arg) : String(arg)).join(' ');
+                if (messageString.includes('Invalid vr type')) return true;
+            } catch (e) {
+                originalConsole.error("Error in console suppressor:", e);
+            }
+            return false;
+        };
+
+        console.log = (...args) => { if (!suppressDcmjsMessage(...args)) originalConsole.log.apply(console, args); };
+        console.warn = (...args) => { if (!suppressDcmjsMessage(...args)) originalConsole.warn.apply(console, args); };
+        console.error = (...args) => { if (!suppressDcmjsMessage(...args)) originalConsole.error.apply(console, args); };
+        console.info = (...args) => { if (!suppressDcmjsMessage(...args)) originalConsole.info.apply(console, args); };
+    </script>
+    <!-- Biblioteca especializada em DICOM RT --><script src="https://cdn.jsdelivr.net/npm/dcmjs/build/dcmjs.js"></script>
+    <!-- Bibliotecas para geração de PDF --><script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+    <style>
+        body { font-family: 'Inter', sans-serif; }
+        .pdf-page {
+            width: 210mm;
+            height: 297mm;
+            padding: 2mm 10mm 10mm;
+            background-color: white;
+            color: black;
+            font-size: 9pt;
+            line-height: 1.4;
+            display: none;
+            flex-direction: column;
+            box-shadow: 0 0 10px rgba(0,0,0,0.5);
+            margin: 20px auto;
+            border: 1px solid #333;
+            box-sizing: border-box;
+            position: relative;
+        }
+        .pdf-header {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin-bottom: 5px;
+        }
+        .pdf-header h2 {
+            font-weight: bold;
+            font-size: 14pt;
+            text-align: center;
+        }
+        .pdf-section {
+            border: 1.5px solid #000;
+            margin-bottom: 8px;
+            padding: 5px;
+        }
+        .pdf-section-title {
+            font-weight: bold;
+            font-size: 8pt;
+            margin-bottom: 4px;
+            text-align: center;
+            background-color: #e0e0e0;
+            padding: 2px;
+        }
+        .pdf-patient-section-content {
+            display: flex;
+            justify-content: space-between;
+        }
+        .pdf-patient-data {
+            flex-grow: 1;
+        }
+        .pdf-patient-photo-box {
+            width: 120px;
+            height: 120px;
+            border: 1px solid #333;
+            margin-left: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 2px;
+        }
+        .pdf-patient-photo-box img {
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: cover;
+        }
+        .pdf-grid { 
+            display: grid; 
+            gap: 4px 20px; 
+            font-size: 8.5pt; 
+        }
+        .pdf-grid-item {
+            display: flex;
+            align-items: baseline;
+        }
+        .pdf-grid-item label { 
+            font-weight: bold; 
+            white-space: nowrap;
+            margin-right: 5px;
+        }
+        .pdf-grid-item span {
+            border-bottom: 1px dotted #666;
+            padding-bottom: 3px; 
+            width: 100%;
+        }
+        .images-section { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; padding: 5px 0; }
+        .image-box { text-align: center; display: flex; flex-direction: column; }
+        .image-box .img-container {
+            width: 100%;
+            height: 270px; /* Altura aumentada em 50% */
+            border: 1px solid #333;
+            display:flex;
+            align-items:center;
+            justify-content:center;
+            margin-bottom: 3px;
+        }
+        .image-box img { max-height: 100%; max-width: 100%; object-fit: contain; }
+        .image-box .caption {
+            padding-top: 2px;
+            font-weight: bold;
+            font-size: 7.5pt;
+            word-break: break-all;
+        }
+        .pdf-footer {
+            margin-top: auto;
+            padding-top: 0;
+            padding-bottom: 20px; /* Space for page footer note */
+        }
+        .signature-section {
+            display: flex;
+            justify-content: space-around;
+            text-align: center;
+            font-size: 9pt;
+        }
+        .signature-section > div {
+            width: 160px;
+        }
+        .signature-line {
+            border-top: 1px solid black;
+            width: 100%;
+            margin-bottom: 5px;
+        }
+        .page-footer-note {
+            position: absolute;
+            bottom: 5mm;
+            left: 10mm;
+            right: 10mm;
+            text-align: center;
+            font-size: 7pt;
+            font-weight: bold;
+        }
+        /* Page 2 Styles */
+        .sessions-table { width: 100%; border-collapse: collapse; font-size: 7.5pt; table-layout: fixed; }
+        .sessions-table th, .sessions-table td { border: 1px solid black; text-align: center; padding: 2px; vertical-align: middle; }
+        .sessions-table th { font-weight: bold; background-color: #e0e0e0; vertical-align: top; padding-top: 2px; }
+        .sessions-table th[rowspan="2"] { vertical-align: middle; }
+        .sessions-table .col-session { width: 6%; }
+        .sessions-table .col-data { width: 12%; }
+        .sessions-table .col-operator { width: 12%; }
+        .sessions-table .col-campo-um { width: 4.2%; }
+        .sessions-table .col-ssd { width: 8%; }
+        .sessions-table td { height: 18px; }
+        .sessions-table tbody tr td:nth-child(3),
+        .sessions-table tbody tr td:nth-child(4) {
+            background-color: #f0f0f0;
+        }
+        .page-footer-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 15px; font-size: 8.5pt; margin-top: auto; padding-top: 40px;}
+        .page-footer-grid .grid-item { display: flex; align-items: baseline; }
+        .page-footer-grid label { font-weight: bold; margin-right: 5px; }
+        .page-footer-grid span { border-bottom: 1px dotted #666; width: 100%; padding-bottom: 2px; }
+
+        /* Page 3 Styles */
+        .revisions-grid { 
+            display: grid; 
+            grid-template-columns: 1fr 1fr; 
+            gap: 15px; 
+            flex-grow: 1; /* Make grid fill available space */
+        }
+        .revision-box { border: 1.5px solid #000; padding: 5px; display: flex; flex-direction: column; }
+        .revision-box h4 { font-weight: bold; font-size: 10pt; text-align: left; margin-bottom: 5px; }
+        .revision-box p { font-size: 8pt; margin-bottom: 5px; }
+        .revision-box .obs-content { border-top: 1px dotted #666; flex-grow: 1; }
+    </style>
+</head>
+<body class="bg-gray-900 text-white">
+
+    <div class="container mx-auto p-8">
+        <header class="text-center mb-10">
+            <h1 class="text-3xl font-bold text-cyan-400">Ficha Técnica de Radioterapia</h1>
+            <p class="text-gray-400">Adicione os arquivos para gerar a ficha do paciente.</p>
+        </header>
+
+        <main class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+            <!-- Coluna de Uploads --><div class="lg:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-6">
+                <!-- Card Dicom --><div class="bg-gray-800 p-6 rounded-lg">
+                    <div class="flex justify-between items-center mb-4 border-b border-gray-700 pb-2">
+                        <h3 class="font-semibold text-lg">Arquivos DICOM</h3>
+                        <div class="flex items-center space-x-2">
+                            <span id="match-status-indicator" class="h-4 w-4 rounded-full bg-gray-600 transition-colors"></span>
+                            <span id="match-status-text" class="text-xs text-gray-400">Verificação</span>
+                        </div>
+                    </div>
+                    <div class="space-y-4">
+                        <div class="flex items-center justify-between bg-gray-700 p-3 rounded-md">
+                            <span class="text-sm truncate pr-2" id="dicom-rp-name">RT Plan...</span>
+                            <label for="dicom-rp-input" class="cursor-pointer bg-cyan-600 hover:bg-cyan-700 text-white font-bold py-1 px-3 rounded-md text-sm">Carregar</label>
+                            <input id="dicom-rp-input" type="file" class="hidden" accept=".dcm">
+                        </div>
+                        <div class="flex items-center justify-between bg-gray-700 p-3 rounded-md">
+                            <span class="text-sm truncate pr-2" id="dicom-rd-name">RT Dose...</span>
+                             <label for="dicom-rd-input" class="cursor-pointer bg-cyan-600 hover:bg-cyan-700 text-white font-bold py-1 px-3 rounded-md text-sm">Carregar</label>
+                            <input id="dicom-rd-input" type="file" class="hidden" accept=".dcm">
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Card Imagem Paciente --><div class="bg-gray-800 p-6 rounded-lg flex flex-col">
+                    <h3 class="font-semibold text-lg mb-4 border-b border-gray-700 pb-2">Imagem do Paciente</h3>
+                    <div class="flex-grow flex items-center justify-center bg-gray-700 rounded-md min-h-[150px]">
+                        <img id="patient-img-preview" src="" class="hidden max-h-36 w-auto rounded-md">
+                        <span id="patient-img-placeholder" class="text-gray-400">Pré-visualização</span>
+                    </div>
+                    <label for="patient-img-input" class="mt-4 cursor-pointer w-full text-center bg-cyan-600 hover:bg-cyan-700 text-white font-bold py-2 px-4 rounded-md">Adicionar Foto</label>
+                    <input id="patient-img-input" type="file" class="hidden" accept="image/*">
+                </div>
+
+                <!-- Card Imagens de Posicionamento --><div class="md:col-span-2 bg-gray-800 p-6 rounded-lg">
+                     <h3 class="font-semibold text-lg mb-4 border-b border-gray-700 pb-2">Imagens de Posicionamento</h3>
+                     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div class="flex flex-col items-center">
+                            <div class="w-full flex-grow flex items-center justify-center bg-gray-700 rounded-md min-h-[150px]">
+                                <img id="pos1-img-preview" src="" class="hidden max-h-36 w-auto rounded-md">
+                                <span id="pos1-img-placeholder" class="text-gray-400">Imagem 1</span>
+                            </div>
+                            <label for="pos1-img-input" class="mt-4 cursor-pointer w-full text-center bg-cyan-600 hover:bg-cyan-700 text-white font-bold py-2 px-4 rounded-md">Adicionar Imagem</label>
+                            <input id="pos1-img-input" type="file" class="hidden" accept="image/*">
+                        </div>
+                         <div class="flex flex-col items-center">
+                            <div class="w-full flex-grow flex items-center justify-center bg-gray-700 rounded-md min-h-[150px]">
+                                <img id="pos2-img-preview" src="" class="hidden max-h-36 w-auto rounded-md">
+                                <span id="pos2-img-placeholder" class="text-gray-400">Imagem 2</span>
+                            </div>
+                            <label for="pos2-img-input" class="mt-4 cursor-pointer w-full text-center bg-cyan-600 hover:bg-cyan-700 text-white font-bold py-2 px-4 rounded-md">Adicionar Imagem</label>
+                            <input id="pos2-img-input" type="file" class="hidden" accept="image/*">
+                        </div>
+                     </div>
+                </div>
+
+                <!-- Card Técnica de Tratamento --><div class="md:col-span-2 bg-gray-800 p-6 rounded-lg">
+                    <h3 class="font-semibold text-lg mb-4 border-b border-gray-700 pb-2">Selecione a técnica de tratamento</h3>
+                    <div id="technique-selection" class="grid grid-cols-1 sm:grid-cols-2 gap-x-6 gap-y-3 text-sm">
+                        <label for="tech-eletrons" class="flex items-center space-x-3 cursor-pointer">
+                            <input type="radio" id="tech-eletrons" name="tecnica" value="Elétrons" class="h-4 w-4 text-cyan-600 bg-gray-700 border-gray-600 focus:ring-cyan-500">
+                            <span>Elétrons</span>
+                        </label>
+                        <label for="tech-2d" class="flex items-center space-x-3 cursor-pointer">
+                            <input type="radio" id="tech-2d" name="tecnica" value="Planejamento 2D" class="h-4 w-4 text-cyan-600 bg-gray-700 border-gray-600 focus:ring-cyan-500">
+                            <span>Planejamento 2D</span>
+                        </label>
+                        <label for="tech-3d" class="flex items-center space-x-3 cursor-pointer">
+                            <input type="radio" id="tech-3d" name="tecnica" value="Conformacional - 3D" class="h-4 w-4 text-cyan-600 bg-gray-700 border-gray-600 focus:ring-cyan-500">
+                            <span>Conformacional - 3D</span>
+                        </label>
+                        <label for="tech-imrt" class="flex items-center space-x-3 cursor-pointer">
+                            <input type="radio" id="tech-imrt" name="tecnica" value="Radioterapia de Intensidade Modulada – IMRT" class="h-4 w-4 text-cyan-600 bg-gray-700 border-gray-600 focus:ring-cyan-500">
+                            <span>Radioterapia de Intensidade Modulada – IMRT</span>
+                        </label>
+                        <label for="tech-vmat" class="flex items-center space-x-3 cursor-pointer">
+                            <input type="radio" id="tech-vmat" name="tecnica" value="Terapia de Arco Modulado Volumétrico – VMAT" class="h-4 w-4 text-cyan-600 bg-gray-700 border-gray-600 focus:ring-cyan-500">
+                            <span>Terapia de Arco Modulado Volumétrico – VMAT</span>
+                        </label>
+                        <label for="tech-srs" class="flex items-center space-x-3 cursor-pointer">
+                            <input type="radio" id="tech-srs" name="tecnica" value="Radiocirurgia Estereotáxica (SRS)" class="h-4 w-4 text-cyan-600 bg-gray-700 border-gray-600 focus:ring-cyan-500">
+                            <span>Radiocirurgia Estereotáxica (SRS)</span>
+                        </label>
+                        <label for="tech-sbrt" class="flex items-center space-x-3 cursor-pointer">
+                            <input type="radio" id="tech-sbrt" name="tecnica" value="Radioterapia Estereotáxica Corporal (SBRT)" class="h-4 w-4 text-cyan-600 bg-gray-700 border-gray-600 focus:ring-cyan-500">
+                            <span>Radioterapia Estereotáxica Corporal (SBRT)</span>
+                        </label>
+                    </div>
+                </div>
+
+                <!-- Card CID --><div class="md:col-span-2 bg-gray-800 p-6 rounded-lg">
+                    <h3 class="font-semibold text-lg mb-4 border-b border-gray-700 pb-2">Selecione o código CID</h3>
+                    <select id="cid-selection" class="w-full p-2 rounded-md bg-gray-700 border-gray-600 text-white">
+                        <option value="" data-diagnosis="">Selecione um código...</option>
+                        <!-- Options will be populated by script -->
+                    </select>
+                </div>
+                
+                <!-- Card Finalidade --><div class="md:col-span-2 bg-gray-800 p-6 rounded-lg">
+                    <h3 class="font-semibold text-lg mb-4 border-b border-gray-700 pb-2">Selecione a Finalidade</h3>
+                    <select id="finalidade-selection" class="w-full p-2 rounded-md bg-gray-700 border-gray-600 text-white">
+                        <option value="">Selecione...</option>
+                        <option value="Adjuvante">Adjuvante</option>
+                        <option value="Antialgica">Antialgica</option>
+                        <option value="Anti-hemorrágico">Anti-hemorrágico</option>
+                        <option value="Neo Adjuvante">Neo Adjuvante</option>
+                        <option value="Paliativa">Paliativa</option>
+                        <option value="Radical">Radical</option>
+                    </select>
+                </div>
+
+            </div>
+
+            <!-- Coluna de Ações --><div class="bg-gray-800 p-6 rounded-lg flex flex-col">
+                <h3 class="font-semibold text-lg mb-4 border-b border-gray-700 pb-2">Status e Ações</h3>
+                <div id="patient-info" class="flex-grow space-y-3 text-sm text-gray-300">
+                    <p><strong>Paciente:</strong> <span id="patient-name-status">Aguardando arquivo...</span></p>
+                    <p><strong>ID:</strong> <span id="patient-id-status">Aguardando arquivo...</span></p>
+                </div>
+                <div class="space-y-4 mt-6">
+                    <button id="preview-btn" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 rounded-md transition-colors">Visualizar PDF</button>
+                    <button id="generate-btn" class="w-full bg-green-600 hover:bg-green-700 text-white font-bold py-3 px-4 rounded-md transition-colors">Preparar Ficha (PDF)</button>
+                    <button id="clear-btn" class="w-full bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-md transition-colors text-sm">Limpar Dados</button>
+                </div>
+                 <div id="loading" class="hidden text-center mt-4 text-cyan-400">
+                    <p>Processando...</p>
+                </div>
+            </div>
+        </main>
+    </div>
+
+    <!-- Modal para preview do PDF --><div id="preview-modal" class="hidden fixed inset-0 bg-black bg-opacity-75 flex items-center justify-center p-4 z-50">
+        <div class="bg-white rounded-lg shadow-xl w-full max-w-4xl h-[90vh] flex flex-col">
+            <div class="p-4 border-b flex justify-between items-center">
+                <h2 class="text-xl font-bold text-gray-800">Pré-visualização da Ficha</h2>
+                <button id="close-modal-btn" class="text-gray-700 hover:text-red-500 text-2xl">&times;</button>
+            </div>
+            <div class="p-4 overflow-auto">
+                <div id="modal-content" class="flex flex-col items-center"></div>
+            </div>
+        </div>
+    </div>
+    
+    <!-- PAGE 1 TEMPLATE --><div id="pdf-template" class="pdf-page">
+        <div class="pdf-header">
+            <div style="text-align: center; padding: 5px 0;">
+                <div id="pdf-institution-name" style="font-weight:bold; font-size:12pt; margin-bottom: 5px;"></div>
+                <h2 style="font-weight: bold; font-size: 14pt;">SERVIÇO DE RADIOTERAPIA</h2>
+            </div>
+        </div>
+        <div class="pdf-section">
+            <div class="pdf-section-title">Dados do Paciente</div>
+            <div class="pdf-patient-section-content">
+                <div class="pdf-patient-data">
+                    <div class="pdf-grid" style="grid-template-columns: repeat(6, 1fr); gap: 4px 15px;">
+                        <div class="pdf-grid-item" style="grid-column: 1 / 7;"><label>Nome:</label><span id="pdf-patient-name"></span></div>
+                        <div class="pdf-grid-item" style="grid-column: 1 / 3;"><label>Matrícula:</label><span id="pdf-patient-id"></span></div>
+                        <div class="pdf-grid-item" style="grid-column: 3 / 5;"><label>Nasc:</label><span id="pdf-patient-birthdate"></span></div>
+                        <div class="pdf-grid-item" style="grid-column: 5 / 7;"><label>SEXO:</label><span id="pdf-patient-sex"></span></div>
+                        <div class="pdf-grid-item" style="grid-column: 1 / 4;"><label>CPF/RG:</label><span id="pdf-cpf">&nbsp;</span></div>
+                        <div class="pdf-grid-item" style="grid-column: 4 / 7;"><label>Médico Responsável:</label><span id="pdf-doctor"></span></div>
+                        <div class="pdf-grid-item" style="grid-column: 1 / 7;"><label>Endereço:</label><span id="pdf-address"></span></div>
+                        <div class="pdf-grid-item" style="grid-column: 1 / 4;"><label>Mãe:</label><span id="pdf-mae"></span></div>
+                        <div class="pdf-grid-item" style="grid-column: 4 / 7;"><label>Telefone:</label><span id="pdf-telefone"></span></div>
+                        <div class="pdf-grid-item" style="grid-column: 1 / 5;"><label>Diagnóstico:</label><span id="pdf-diagnostico">&nbsp;</span></div>
+                        <div class="pdf-grid-item" style="grid-column: 5 / 7;"><label>CID:</label><span id="pdf-cid">&nbsp;</span></div>
+                    </div>
+                </div>
+                <div class="pdf-patient-photo-box">
+                    <img id="pdf-patient-img" crossorigin="anonymous" src="https://placehold.co/120x120/e2e8f0/e2e8f0?text=." alt="Foto">
+                </div>
+            </div>
+        </div>
+        <div class="pdf-section">
+            <div class="pdf-section-title">Dados do Tratamento</div>
+             <div class="pdf-grid" style="grid-template-columns: 1fr 1fr 1fr; gap: 4px 15px;">
+                 <div class="pdf-grid-item"><label>Dose/Fração(cGy):</label><span id="pdf-dose-fracao"></span></div>
+                 <div class="pdf-grid-item"><label>Nº Frações:</label><span id="pdf-num-fracoes"></span></div>
+                 <div class="pdf-grid-item"><label>Dose Total(cGy):</label><span id="pdf-dose-total"></span></div>
+             </div>
+             <div class="pdf-grid" style="grid-template-columns: 0.7fr 1fr 1.3fr; margin-top: 4px; gap: 4px 15px;">
+                <div class="pdf-grid-item"><label>Aparelho:</label><span id="pdf-aparelho"></span></div>
+                <div class="pdf-grid-item"><label>Finalidade:</label><span id="pdf-finalidade">&nbsp;</span></div>
+                <div class="pdf-grid-item"><label>Técnica:</label><span id="pdf-tecnica">&nbsp;</span></div>
+             </div>
+        </div>
+        <div class="pdf-section" style="height: 150px;">
+            <div class="pdf-section-title">Observações importantes:</div>
+        </div>
+        <div class="pdf-section" style="flex-grow: 1; display: flex; flex-direction: column;">
+            <div class="pdf-section-title">Imagens</div>
+            <div class="images-section">
+                <div class="image-box">
+                    <div class="img-container" style="height: 270px;"><img id="pdf-pos1-img" crossorigin="anonymous" src="https://placehold.co/200x150/e2e8f0/e2e8f0?text=."></div>
+                    <div class="caption" id="pdf-caption1">LEGENDA 01</div>
+                </div>
+                <div class="image-box">
+                    <div class="img-container" style="height: 270px;"><img id="pdf-pos2-img" crossorigin="anonymous" src="https://placehold.co/200x150/e2e8f0/e2e8f0?text=."></div>
+                    <div class="caption" id="pdf-caption2">LEGENDA 02</div>
+                </div>
+            </div>
+        </div>
+        <div class="pdf-footer">
+            <div style="text-align: center; margin-bottom: 70px;">
+                <p style="font-size: 9pt; font-weight: bold;">1ª Aplicação</p>
+            </div>
+            <div class="signature-section">
+                <div><div class="signature-line"></div>Médico</div>
+                <div><div class="signature-line"></div>Físico</div>
+                <div><div class="signature-line"></div>Técnico</div>
+            </div>
+        </div>
+        <div class="page-footer-note">
+            Ficha Técnica desenvolvida por R N Gestão de Saúde Ltda.
+        </div>
+    </div>
+
+    <!-- PAGE 2 TEMPLATE --><div id="pdf-template-p2" class="pdf-page">
+        <table class="sessions-table">
+            <thead>
+                <tr>
+                    <th rowspan="2" class="col-session">Sessão</th>
+                    <th rowspan="2" class="col-data">Data</th>
+                    <th colspan="2">Operador</th>
+                    <th colspan="10">Campo/UM</th>
+                    <th rowspan="2" class="col-ssd">SSD<br>ANT</th>
+                    <th rowspan="2" class="col-ssd">SSD<br>LAT</th>
+                </tr>
+                <tr>
+                    <th class="col-operator">1</th>
+                    <th class="col-operator">2</th>
+                    <th class="col-campo-um">1</th>
+                    <th class="col-campo-um">2</th>
+                    <th class="col-campo-um">3</th>
+                    <th class="col-campo-um">4</th>
+                    <th class="col-campo-um">5</th>
+                    <th class="col-campo-um">6</th>
+                    <th class="col-campo-um">7</th>
+                    <th class="col-campo-um">8</th>
+                    <th class="col-campo-um">9</th>
+                    <th class="col-campo-um">10</th>
+                </tr>
+            </thead>
+            <tbody>
+                <!-- 40 rows generated by script -->
+            </tbody>
+        </table>
+        <div style="margin-top: 20px; font-size: 8.5pt;">
+            <label style="font-weight: bold; display: block; margin-bottom: 10px;">Observações do tratamento:</label>
+            <div style="border: 1.5px solid #000; height: 80px; padding: 3px;"></div>
+        </div>
+        <div class="page-footer-grid">
+            <div class="grid-item"><label>Data de impressão:</label><span id="pdf-generation-date"></span></div>
+            <div class="grid-item"><label>Elaborada por:</label><span id="pdf-elaborado-por"></span></div>
+            <div class="grid-item"><label>Revisor:</label><span></span></div>
+        </div>
+        <div class="page-footer-note">
+            Ficha Técnica desenvolvida por R N Gestão de Saúde Ltda.
+        </div>
+    </div>
+
+    <!-- PAGE 3 TEMPLATE --><div id="pdf-template-p3" class="pdf-page">
+        <h3 style="font-weight: bold; font-size: 14pt; text-align: center; margin-bottom: 15px;">REVISÕES</h3>
+        <div class="revisions-grid">
+            <div class="revision-box">
+                <h4 style="text-align: left; margin-bottom: 5px;">1ª Revisão</h4>
+            </div>
+            <div class="revision-box">
+                <p>Observações técnicas:</p>
+                <div class="obs-content"></div>
+            </div>
+            <div class="revision-box">
+                <h4 style="text-align: left; margin-bottom: 5px;">2ª Revisão</h4>
+            </div>
+            <div class="revision-box">
+                <p>Observações técnicas:</p>
+                <div class="obs-content"></div>
+            </div>
+            <div class="revision-box">
+                <h4 style="text-align: left; margin-bottom: 5px;">3ª Revisão</h4>
+            </div>
+            <div class="revision-box">
+                <p>Observações técnicas:</p>
+                <div class="obs-content"></div>
+            </div>
+            <div class="revision-box">
+                <h4 style="text-align: left; margin-bottom: 5px;">4ª Revisão</h4>
+            </div>
+            <div class="revision-box">
+                <p>Observações técnicas:</p>
+                <div class="obs-content"></div>
+            </div>
+            <div class="revision-box">
+                <h4 style="text-align: left; margin-bottom: 5px;">5ª Revisão</h4>
+            </div>
+            <div class="revision-box">
+                <p>Observações técnicas:</p>
+                <div class="obs-content"></div>
+            </div>
+            <div class="revision-box">
+                <h4 style="text-align: left; margin-bottom: 5px;">6ª Revisão</h4>
+            </div>
+            <div class="revision-box">
+                <p>Observações técnicas:</p>
+                <div class="obs-content"></div>
+            </div>
+        </div>
+        <div class="page-footer-note">
+            Ficha Técnica desenvolvida por R N Gestão de Saúde Ltda.
+        </div>
+    </div>
+
+
+    <script>
+        // Generate table rows for page 2
+        const tableBody = document.querySelector('#pdf-template-p2 .sessions-table tbody');
+        for (let i = 1; i <= 40; i++) {
+            const row = document.createElement('tr');
+            let cells = `<td class="col-session">${i}</td>`;
+            for (let j = 0; j < 15; j++) {
+                cells += '<td></td>';
+            }
+            row.innerHTML = cells;
+            tableBody.appendChild(row);
+        }
+
+        const appState = {
+            dicomRp: null, dicomRd: null,
+            patientImg: null,
+            pos1Img: null, pos2Img: null,
+            pos1ImgName: null, pos2ImgName: null,
+            selectedTechnique: null,
+            selectedCID: null,
+            selectedDiagnosis: null,
+            selectedFinalidade: null,
+        };
+
+        const dicomRpInput = document.getElementById('dicom-rp-input');
+        const dicomRdInput = document.getElementById('dicom-rd-input');
+        const patientImgInput = document.getElementById('patient-img-input');
+        const pos1ImgInput = document.getElementById('pos1-img-input');
+        const pos2ImgInput = document.getElementById('pos2-img-input');
+        const loadingDiv = document.getElementById('loading');
+        const clearBtn = document.getElementById('clear-btn');
+        
+        const parseDicomFile = (file) => {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    try {
+                        const arrayBuffer = e.target.result;
+                        const { DicomMessage, DicomMetaDictionary } = dcmjs.data;
+                        const dicomDict = DicomMessage.readFile(arrayBuffer);
+                        const dataset = DicomMetaDictionary.naturalizeDataset(dicomDict.dict);
+
+                        const formatPN = (pn) => !pn ? '' : String((typeof pn === 'object' ? pn.Alphabetic : pn) || '').replace(/\^/g, ' ').trim();
+                        const formatDate = (d) => d ? `${d.substring(6,8)}/${d.substring(4,6)}/${d.substring(0,4)}` : '';
+                        
+                        // --- Basic Info ---
+                        const patientName = formatPN(dataset.PatientName);
+                        const patientId = dataset.PatientID || '';
+                        const patientBirthDate = formatDate(dataset.PatientBirthDate);
+                        const patientSex = dataset.PatientSex || '';
+                        const physicianName = formatPN(dataset.ReferringPhysicianName) || formatPN(dataset.PhysiciansOfRecord);
+                        const rtPlanDate = formatDate(dataset.RTPlanDate);
+                        const machineName = dataset.BeamSequence && dataset.BeamSequence[0] ? dataset.BeamSequence[0].TreatmentMachineName : '';
+                        const institutionName = dataset.InstitutionName || '';
+                        const patientAddress = dataset.PatientAddress || '';
+                        const patientMotherName = formatPN(dataset.PatientMotherBirthName);
+                        const patientTelephone = dataset.PatientTelephoneNumbers || '';
+                        const operatorsName = formatPN(dataset.OperatorsName);
+                        
+                        // --- Technique Info (More Robust Check) ---
+                        let technique = '';
+                        const rtPlanLabel = String(dataset.RTPlanLabel || '');
+                        const rtPlanName = String(dataset.RTPlanName || '');
+                        let beamName = '';
+                        if (dataset.BeamSequence) {
+                            const beam = Array.isArray(dataset.BeamSequence) ? dataset.BeamSequence[0] : dataset.BeamSequence;
+                            if (beam && beam.BeamName) {
+                                beamName = String(beam.BeamName);
+                            }
+                        }
+                        const combinedPlanInfo = (rtPlanLabel + ' ' + rtPlanName + ' ' + beamName).trim().toLowerCase();
+                        
+                        if (combinedPlanInfo.includes('estático')) {
+                            technique = '3D';
+                        } else if (combinedPlanInfo.includes('terapia em arco') || combinedPlanInfo.includes('vmat') || combinedPlanInfo.includes('arco')) {
+                            technique = 'VMAT';
+                        }
+                        
+                        // --- Treatment Info ---
+                        let numFractions, totalDoseGy, dosePerFractionCGy, totalDoseCGy;
+                        
+                        if (dataset.FractionGroupSequence) {
+                            const fg = Array.isArray(dataset.FractionGroupSequence) ? dataset.FractionGroupSequence[0] : dataset.FractionGroupSequence;
+                            numFractions = fg.NumberOfFractionsPlanned;
+                        }
+
+                        if (dataset.DoseReferenceSequence) {
+                            const dr = Array.isArray(dataset.DoseReferenceSequence) ? dataset.DoseReferenceSequence[0] : dataset.DoseReferenceSequence;
+                            totalDoseGy = dr.TargetPrescriptionDose; // This is the TOTAL dose in Gy
+                        }
+
+                        if (totalDoseGy && numFractions) {
+                            const dosePerFractionGy = totalDoseGy / numFractions;
+                            dosePerFractionCGy = (dosePerFractionGy * 100).toFixed(0);
+                            totalDoseCGy = (totalDoseGy * 100).toFixed(0);
+                        } else if (totalDoseGy) {
+                            totalDoseCGy = (totalDoseGy * 100).toFixed(0);
+                        }
+
+                        resolve({ 
+                            patientName, patientId, patientBirthDate, patientSex, physicianName, rtPlanDate, machineName, technique,
+                            numFractions, dosePerFractionCGy, totalDoseCGy, institutionName, patientAddress, patientMotherName, patientTelephone, operatorsName
+                        });
+                    } catch (err) {
+                        originalConsole.error('Error parsing DICOM file:', err);
+                        reject(err);
+                    }
+                };
+                reader.onerror = (err) => reject(err);
+                reader.readAsArrayBuffer(file);
+            });
+        };
+
+        const updatePatientMatchStatus = () => {
+            const statusIndicator = document.getElementById('match-status-indicator');
+            const statusText = document.getElementById('match-status-text');
+            const rp = appState.dicomRp;
+            const rd = appState.dicomRd;
+
+            statusIndicator.classList.remove('bg-green-500', 'bg-red-500', 'bg-gray-600');
+            statusText.classList.remove('text-green-400', 'text-red-400', 'text-gray-400');
+
+            if (rp && rd) {
+                if (rp.patientId === rd.patientId && rp.patientName === rd.patientName) {
+                    statusIndicator.classList.add('bg-green-500');
+                    statusText.textContent = 'Arquivos Coincidem';
+                    statusText.classList.add('text-green-400');
+                } else {
+                    statusIndicator.classList.add('bg-red-500');
+                    statusText.textContent = 'Arquivos Divergentes!';
+                    statusText.classList.add('text-red-400');
+                }
+            } else {
+                statusIndicator.classList.add('bg-gray-600');
+                statusText.textContent = 'Verificação';
+                statusText.classList.add('text-gray-400');
+            }
+        };
+
+        const handleDicomUpload = async (file, stateKey, nameElId) => {
+            if (!file) return;
+            document.getElementById(nameElId).textContent = file.name;
+
+            try {
+                const parsedData = await parseDicomFile(file);
+                appState[stateKey] = parsedData;
+                document.getElementById('patient-name-status').textContent = parsedData.patientName;
+                document.getElementById('patient-id-status').textContent = parsedData.patientId;
+                updatePatientMatchStatus();
+            } catch (error) {
+                originalConsole.error('Failed to handle DICOM upload:', error);
+                document.getElementById(nameElId).textContent = "Erro ao ler arquivo!";
+                appState[stateKey] = null;
+                const existingData = appState.dicomRp || appState.dicomRd;
+                if (!existingData) {
+                    document.getElementById('patient-name-status').textContent = "Falha no carregamento";
+                    document.getElementById('patient-id-status').textContent = "Tente novamente";
+                }
+                updatePatientMatchStatus();
+            }
+        };
+
+        dicomRpInput.addEventListener('change', (e) => handleDicomUpload(e.target.files[0], 'dicomRp', 'dicom-rp-name'));
+        dicomRdInput.addEventListener('change', (e) => handleDicomUpload(e.target.files[0], 'dicomRd', 'dicom-rd-name'));
+
+        const handleImageUpload = (e, imgPreviewId, placeholderId, stateKey) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            if (stateKey === 'pos1Img' || stateKey === 'pos2Img') {
+                appState[stateKey + 'Name'] = file.name.replace(/\.[^/.]+$/, "");
+            }
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                const imgPreview = document.getElementById(imgPreviewId);
+                const placeholder = document.getElementById(placeholderId);
+                const url = event.target.result;
+                appState[stateKey] = url;
+                imgPreview.src = url;
+                imgPreview.classList.remove('hidden');
+                placeholder.classList.add('hidden');
+            };
+            reader.readAsDataURL(file);
+        };
+        
+        const clearAllData = () => {
+            Object.keys(appState).forEach(key => { appState[key] = null; });
+            ['dicom-rp-name', 'dicom-rd-name'].forEach(id => document.getElementById(id).textContent = id.includes('rp') ? "RT Plan..." : "RT Dose...");
+            ['patient-name-status', 'patient-id-status'].forEach(id => document.getElementById(id).textContent = "Aguardando arquivo...");
+            [
+                { preview: 'patient-img-preview', placeholder: 'patient-img-placeholder' },
+                { preview: 'pos1-img-preview', placeholder: 'pos1-img-placeholder' },
+                { preview: 'pos2-img-preview', placeholder: 'pos2-img-placeholder' }
+            ].forEach(p => {
+                const imgPreview = document.getElementById(p.preview);
+                const placeholder = document.getElementById(p.placeholder);
+                imgPreview.src = '';
+                imgPreview.classList.add('hidden');
+                placeholder.classList.remove('hidden');
+            });
+            ['dicom-rp-input', 'dicom-rd-input', 'patient-img-input', 'pos1-img-input', 'pos2-img-input'].forEach(id => document.getElementById(id).value = '');
+            document.querySelectorAll('input[name="tecnica"]').forEach(radio => radio.checked = false);
+            document.getElementById('cid-selection').selectedIndex = 0;
+            document.getElementById('finalidade-selection').selectedIndex = 0;
+            updatePatientMatchStatus();
+        };
+
+        patientImgInput.addEventListener('change', (e) => handleImageUpload(e, 'patient-img-preview', 'patient-img-placeholder', 'patientImg'));
+        pos1ImgInput.addEventListener('change', (e) => handleImageUpload(e, 'pos1-img-preview', 'pos1-img-placeholder', 'pos1Img'));
+        pos2ImgInput.addEventListener('change', (e) => handleImageUpload(e, 'pos2-img-preview', 'pos2-img-placeholder', 'pos2Img'));
+        document.getElementById('technique-selection').addEventListener('change', (e) => {
+            if (e.target.name === 'tecnica') appState.selectedTechnique = e.target.value;
+        });
+        document.getElementById('cid-selection').addEventListener('change', (e) => {
+            const selectedOption = e.target.options[e.target.selectedIndex];
+            appState.selectedCID = selectedOption.value;
+            appState.selectedDiagnosis = selectedOption.dataset.diagnosis;
+        });
+        document.getElementById('finalidade-selection').addEventListener('change', (e) => {
+            appState.selectedFinalidade = e.target.value;
+        });
+
+        const populatePdfTemplate = () => {
+            if (appState.dicomRp && appState.dicomRd && (appState.dicomRp.patientId !== appState.dicomRd.patientId || appState.dicomRp.patientName !== appState.dicomRd.patientName)) {
+                alert("Erro: Os arquivos RT Plan e RT Dose pertencem a pacientes diferentes!");
+                return false;
+            }
+            const dataToUse = appState.dicomRp || appState.dicomRd;
+            if (!dataToUse) {
+                alert("Por favor, carregue pelo menos um arquivo DICOM.");
+                return false;
+            }
+            
+            document.querySelectorAll('#pdf-institution-name').forEach(el => el.textContent = dataToUse.institutionName || '');
+            document.getElementById('pdf-patient-name').textContent = dataToUse.patientName || '';
+            document.getElementById('pdf-patient-id').textContent = dataToUse.patientId || '';
+            document.getElementById('pdf-patient-birthdate').textContent = dataToUse.patientBirthDate || '';
+            document.getElementById('pdf-patient-sex').textContent = dataToUse.patientSex || '';
+            document.getElementById('pdf-doctor').textContent = dataToUse.physicianName || '';
+            document.getElementById('pdf-aparelho').textContent = dataToUse.machineName || '';
+            document.getElementById('pdf-tecnica').textContent = appState.selectedTechnique || appState.dicomRp?.technique || '';
+            document.getElementById('pdf-dose-fracao').textContent = dataToUse.dosePerFractionCGy || '';
+            document.getElementById('pdf-num-fracoes').textContent = dataToUse.numFractions || '';
+            document.getElementById('pdf-dose-total').textContent = dataToUse.totalDoseCGy || '';
+            document.getElementById('pdf-address').textContent = dataToUse.patientAddress || '';
+            document.getElementById('pdf-mae').textContent = dataToUse.patientMotherName || '';
+            document.getElementById('pdf-telefone').textContent = dataToUse.patientTelephone || '';
+            if (appState.dicomRp) {
+                 document.getElementById('pdf-elaborado-por').textContent = appState.dicomRp.operatorsName || '';
+            } else {
+                document.getElementById('pdf-elaborado-por').innerHTML = '&nbsp;';
+            }
+
+            document.getElementById('pdf-diagnostico').textContent = appState.selectedDiagnosis || '';
+            document.getElementById('pdf-cid').textContent = appState.selectedCID || '';
+            document.getElementById('pdf-finalidade').textContent = appState.selectedFinalidade || '';
+
+
+            if(!appState.selectedDiagnosis) document.getElementById('pdf-diagnostico').innerHTML = '&nbsp;';
+            if(!appState.selectedCID) document.getElementById('pdf-cid').innerHTML = '&nbsp;';
+
+            ['pdf-cpf'].forEach(id => document.getElementById(id).innerHTML = '&nbsp;');
+            if(!appState.selectedFinalidade) document.getElementById('pdf-finalidade').innerHTML = '&nbsp;';
+
+            document.getElementById('pdf-patient-img').src = appState.patientImg || 'https://placehold.co/120x120/e2e8f0/e2e8f0?text=.';
+            document.getElementById('pdf-pos1-img').src = appState.pos1Img || 'https://placehold.co/200x150/e2e8f0/e2e8f0?text=.';
+            document.getElementById('pdf-pos2-img').src = appState.pos2Img || 'https://placehold.co/200x150/e2e8f0/e2e8f0?text=.';
+            document.getElementById('pdf-caption1').textContent = appState.pos1ImgName || 'LEGENDA 01';
+            document.getElementById('pdf-caption2').textContent = appState.pos2ImgName || 'LEGENDA 02';
+            return true;
+        };
+
+        const generatePdf = async (isPreview = false) => {
+            if (!populatePdfTemplate()) return;
+
+            const today = new Date();
+            const day = String(today.getDate()).padStart(2, '0');
+            const month = String(today.getMonth() + 1).padStart(2, '0'); // January is 0!
+            const year = today.getFullYear();
+            document.getElementById('pdf-generation-date').textContent = `${day}/${month}/${year}`;
+
+            loadingDiv.classList.remove('hidden');
+            const { jsPDF } = window.jspdf;
+            const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+            const pageElements = document.querySelectorAll('.pdf-page');
+
+            if (isPreview) {
+                const modalContent = document.getElementById('modal-content');
+                modalContent.innerHTML = '';
+                 for (const pageEl of pageElements) {
+                    pageEl.style.display = 'flex';
+                    const canvas = await html2canvas(pageEl, { scale: 2.5, useCORS: true });
+                    pageEl.style.display = 'none';
+                    const img = new Image();
+                    img.src = canvas.toDataURL('image/png');
+                    img.style.cssText = 'max-width: 100%; height: auto; border: 1px solid #ccc; margin-bottom: 20px;';
+                    modalContent.appendChild(img);
+                }
+                document.getElementById('preview-modal').classList.remove('hidden');
+            } else {
+                for (let i = 0; i < pageElements.length; i++) {
+                    const pageEl = pageElements[i];
+                    pageEl.style.display = 'flex';
+                    const canvas = await html2canvas(pageEl, { scale: 2.5, useCORS: true });
+                    pageEl.style.display = 'none';
+                    const imgData = canvas.toDataURL('image/png');
+                    const pdfWidth = pdf.internal.pageSize.getWidth();
+                    const pdfHeight = (canvas.height * pdfWidth) / canvas.width;
+                    if (i > 0) pdf.addPage();
+                    pdf.addImage(imgData, 'PNG', 0, 0, pdfWidth, pdfHeight);
+                }
+                const dataToUse = appState.dicomRp || appState.dicomRd;
+                const patientIdForFile = dataToUse.patientId || 'sem_id';
+                const patientNameForFile = dataToUse.patientName || 'sem_nome';
+                const fileName = `Ficha_${patientIdForFile}_${patientNameForFile.replace(/ /g, '_')}.pdf`;
+                pdf.save(fileName);
+            }
+            loadingDiv.classList.add('hidden');
+        };
+
+        document.addEventListener('DOMContentLoaded', () => {
+             const cidList = [
+                { code: 'C00.0', description: 'Lábio superior externo' }, { code: 'C00.1', description: 'Lábio inferior externo' }, { code: 'C00.2', description: 'Lábio externo, não especificado' }, { code: 'C00.3', description: 'Lábio superior, face interna' }, { code: 'C00.4', description: 'Lábio inferior, face interna' }, { code: 'C00.5', description: 'Lábio, sem especificação, face interna' }, { code: 'C00.6', description: 'Comissura labial' }, { code: 'C00.8', description: 'Lesão invasiva do lábio' }, { code: 'C00.9', description: 'Lábio, não especificado' },
+                { code: 'C01', description: 'Neoplasia maligna da base da língua' }, { code: 'C02.0', description: 'Face dorsal da língua' }, { code: 'C02.1', description: 'Borda da língua' }, { code: 'C02.2', description: 'Face ventral da língua' }, { code: 'C02.3', description: 'Dois terços anteriores da língua, parte não especificada' }, { code: 'C02.4', description: 'Amígdala lingual' }, { code: 'C02.8', description: 'Lesão invasiva da língua' }, { code: 'C02.9', description: 'Língua, não especificada' },
+                { code: 'C03.0', description: 'Gengiva superior' }, { code: 'C03.1', description: 'Gengiva inferior' }, { code: 'C03.9', description: 'Gengiva, não especificada' },
+                { code: 'C04.0', description: 'Assoalho anterior da boca' }, { code: 'C04.1', description: 'Assoalho lateral da boca' }, { code: 'C04.8', description: 'Lesão invasiva do assoalho da boca' }, { code: 'C04.9', description: 'Assoalho da boca, não especificado' },
+                { code: 'C05.0', description: 'Pálato duro' }, { code: 'C05.1', description: 'Pálato mole' }, { code: 'C05.2', description: 'Úvula' }, { code: 'C05.8', description: 'Lesão invasiva do pálato' }, { code: 'C05.9', description: 'Pálato não especificado' },
+                { code: 'C06.0', description: 'Mucosa oral' }, { code: 'C06.1', description: 'Vestíbulo da boca' }, { code: 'C06.2', description: 'Área retromolar' }, { code: 'C06.8', description: 'Lesão invasiva de outras partes e de partes não especificadas da boca' }, { code: 'C06.9', description: 'Boca, não especificada' },
+                { code: 'C07', description: 'Neoplasia maligna da glândula parótida' }, { code: 'C08.0', description: 'Glândula submandibular' }, { code: 'C08.1', description: 'Glândula sublingual' }, { code: 'C08.8', description: 'Lesão invasiva de glândulas salivares maiores' }, { code: 'C08.9', description: 'Glândula salivar maior, não especificada' },
+                { code: 'C09.0', description: 'Fossa amigdaliana' }, { code: 'C09.1', description: 'Pilar amigdaliano (anterior) (posterior)' }, { code: 'C09.8', description: 'Lesão invasiva da amígdala' }, { code: 'C09.9', description: 'Amígdala, não especificada' },
+                { code: 'C10.0', description: 'Valécula' }, { code: 'C10.1', description: 'Face anterior da epiglote' }, { code: 'C10.2', description: 'Parede lateral da orofaringe' }, { code: 'C10.3', description: 'Parede posterior da orofaringe' }, { code: 'C10.4', description: 'Fenda branquial' }, { code: 'C10.8', description: 'Lesão invasiva da orofaringe' }, { code: 'C10.9', description: 'Orofaringe, não especificada' },
+                { code: 'C11.0', description: 'Parede superior da nasofaringe' }, { code: 'C11.1', description: 'Parede posterior da nasofaringe' }, { code: 'C11.2', description: 'Parede lateral da nasofaringe' }, { code: 'C11.3', description: 'Parede anterior da nasofaringe' }, { code: 'C11.8', description: 'Lesão invasiva da nasofaringe' }, { code: 'C11.9', description: 'Nasofaringe, não especificada' },
+                { code: 'C12', description: 'Neoplasia maligna do seio piriforme' }, { code: 'C13.0', description: 'Região pós-cricóidea' }, { code: 'C13.1', description: 'Prega ariepiglótica, face hipofaríngea' }, { code: 'C13.2', description: 'Parede posterior da hipofaringe' }, { code: 'C13.8', description: 'Lesão invasiva da hipofaringe' }, { code: 'C13.9', description: 'Hipofaringe, não especificada' },
+                { code: 'C14.0', description: 'Faringe, não especificada' }, { code: 'C14.2', description: 'Anel de Waldeyer' }, { code: 'C14.8', description: 'Lesão invasiva do lábio, cavidade oral e faringe' },
+                { code: 'C15.0', description: 'Porção cervical do esôfago (esôfago cervical)' }, { code: 'C15.1', description: 'Porção torácica do esôfago (esôfago torácico)' }, { code: 'C15.2', description: 'Porção abdominal do esôfago (esôfago abdominal)' }, { code: 'C15.3', description: 'Terço superior do esôfago' }, { code: 'C15.4', description: 'Terço médio do esôfago' }, { code: 'C15.5', description: 'Terço inferior do esôfago' }, { code: 'C15.8', description: 'Lesão invasiva do esôfago' }, { code: 'C15.9', description: 'Esôfago, não especificado' },
+                { code: 'C16.0', description: 'Cárdia' }, { code: 'C16.1', description: 'Fundo do estômago' }, { code: 'C16.2', description: 'Corpo do estômago' }, { code: 'C16.3', description: 'Antro pilórico' }, { code: 'C16.4', description: 'Piloro' }, { code: 'C16.5', description: 'Pequena curvatura do estômago, não especificada' }, { code: 'C16.6', description: 'Grande curvatura do estômago, não especificada' }, { code: 'C16.8', description: 'Lesão invasiva do estômago' }, { code: 'C16.9', description: 'Estômago, não especificado' },
+                { code: 'C17.0', description: 'Duodeno' }, { code: 'C17.1', description: 'Jejuno' }, { code: 'C17.2', description: 'Íleo' }, { code: 'C17.3', description: 'Divertículo de Meckel' }, { code: 'C17.8', description: 'Lesão invasiva do intestino delgado' }, { code: 'C17.9', description: 'Intestino delgado, não especificado' },
+                { code: 'C18.0', description: 'Ceco' }, { code: 'C18.1', description: 'Apêndice (vermiforme)' }, { code: 'C18.2', description: 'Cólon ascendente' }, { code: 'C18.3', description: 'Flexura (ângulo) hepática(o)' }, { code: 'C18.4', description: 'Cólon transverso' }, { code: 'C18.5', description: 'Flexura (ângulo) esplênica(o)' }, { code: 'C18.6', description: 'Cólon descendente' }, { code: 'C18.7', description: 'Cólon sigmóide' }, { code: 'C18.8', description: 'Lesão invasiva do cólon' }, { code: 'C18.9', description: 'Cólon, não especificado' },
+                { code: 'C19', description: 'Neoplasia maligna da junção retossigmóide' }, { code: 'C20', description: 'Neoplasia maligna do reto' },
+                { code: 'C21.0', description: 'Ânus, não especificado' }, { code: 'C21.1', description: 'Canal anal' }, { code: 'C21.2', description: 'Zona cloacogênica' }, { code: 'C21.8', description: 'Lesão invasiva do reto, ânus e do canal anal' },
+                { code: 'C22.0', description: 'Carcinoma de células hepáticas' }, { code: 'C22.1', description: 'Carcinoma de vias biliares intra-hepáticas' }, { code: 'C22.2', description: 'Hepatoblastoma' }, { code: 'C22.3', description: 'Angiossarcoma do fígado' }, { code: 'C22.4', description: 'Outros sarcomas do fígado' }, { code: 'C22.7', description: 'Outros carcinomas especificados do fígado' }, { code: 'C22.9', description: 'Neoplasia maligna do fígado, não especificada' },
+                { code: 'C23', description: 'Neoplasia maligna da vesícula biliar' }, { code: 'C24.0', description: 'Vias biliares extra-hepáticas' }, { code: 'C24.1', description: 'Ampola de Vater' }, { code: 'C24.8', description: 'Lesão invasiva das vias biliares' }, { code: 'C24.9', description: 'Via biliar, não especificada' },
+                { code: 'C25.0', description: 'Cabeça do pâncreas' }, { code: 'C25.1', description: 'Corpo do pâncreas' }, { code: 'C25.2', description: 'Cauda do pâncreas' }, { code: 'C25.3', description: 'Canal pancreático' }, { code: 'C25.4', description: 'Pâncreas endócrino' }, { code: 'C25.7', description: 'Neoplasia maligna de outras partes do pâncreas' }, { code: 'C25.8', description: 'Lesão invasiva do pâncreas' }, { code: 'C25.9', description: 'Pâncreas, não especificado' },
+                { code: 'C26.0', description: 'Trato intestinal, parte não especificada' }, { code: 'C26.1', description: 'Baço' }, { code: 'C26.8', description: 'Lesão invasiva do aparelho digestivo' }, { code: 'C26.9', description: 'Localizações mal definidas dentro do aparelho digestivo' },
+                { code: 'C30.0', description: 'Cavidade nasal' }, { code: 'C30.1', description: 'Ouvido médio' }, { code: 'C31.0', description: 'Seio maxilar' }, { code: 'C31.1', description: 'Seio etmoidal' }, { code: 'C31.2', description: 'Seio frontal' }, { code: 'C31.3', description: 'Seio esfenoidal' }, { code: 'C31.8', description: 'Lesão invasiva dos seios da face' }, { code: 'C31.9', description: 'Seio da face, não especificado' },
+                { code: 'C32.0', description: 'Glote' }, { code: 'C32.1', description: 'Região supraglótica' }, { code: 'C32.2', description: 'Região subglótica' }, { code: 'C32.3', description: 'Cartilagens da laringe' }, { code: 'C32.8', description: 'Lesão invasiva da laringe' }, { code: 'C32.9', description: 'Laringe não especificada' },
+                { code: 'C33', description: 'Neoplasia maligna da traquéia' }, { code: 'C34.0', description: 'Brônquio principal' }, { code: 'C34.1', description: 'Lobo superior, brônquio ou pulmão' }, { code: 'C34.2', description: 'Lobo médio, brônquio ou pulmão' }, { code: 'C34.3', description: 'Lobo inferior, brônquio ou pulmão' }, { code: 'C34.8', description: 'Lesão invasiva dos brônquios e dos pulmões' }, { code: 'C34.9', description: 'Brônquios ou pulmões, não especificado' },
+                { code: 'C37', description: 'Neoplasia maligna do timo' }, { code: 'C38.0', description: 'Coração' }, { code: 'C38.1', description: 'Mediastino anterior' }, { code: 'C38.2', description: 'Mediastino posterior' }, { code: 'C38.3', description: 'Mediastino, porção não especificada' }, { code: 'C38.4', description: 'Pleura' }, { code: 'C38.8', description: 'Lesão invasiva do coração, mediastino e pleura' },
+                { code: 'C39.0', description: 'Trato respiratório superior, porção não especificada' }, { code: 'C39.8', description: 'Lesão invasiva do aparelho respiratório e dos órgãos intratorácicos' }, { code: 'C39.9', description: 'Localizações mal definidas do aparelho respiratório' },
+                { code: 'C40.0', description: 'Omoplata [escápula] e ossos longos dos membros superiores' }, { code: 'C40.1', description: 'Ossos curtos dos membros superiores' }, { code: 'C40.2', description: 'Ossos longos dos membros inferiores' }, { code: 'C40.3', description: 'Ossos curtos dos membros inferiores' }, { code: 'C40.8', description: 'Lesão invasiva dos ossos e cartilagens articulares dos membros' }, { code: 'C40.9', description: 'Ossos e cartilagens articulares de membro não especificado' },
+                { code: 'C41.0', description: 'Ossos do crânio e da face' }, { code: 'C41.1', description: 'Mandíbula' }, { code: 'C41.2', description: 'Coluna vertebral' }, { code: 'C41.3', description: 'Costelas, esterno e clavícula' }, { code: 'C41.4', description: 'Ossos da pelve, sacro e cóccix' }, { code: 'C41.8', description: 'Lesão invasiva dos ossos e das cartilagens articulares' }, { code: 'C41.9', description: 'Ossos e cartilagens articulares' },
+                { code: 'C43.0', description: 'Melanoma maligno do lábio' }, { code: 'C43.1', description: 'Melanoma maligno da pálpebra, incluindo as comissuras palpebrais' }, { code: 'C43.2', description: 'Melanoma maligno da orelha e do conduto auditivo externo' }, { code: 'C43.3', description: 'Melanoma maligno de outras partes e partes não especificadas da face' }, { code: 'C43.4', description: 'Melanoma maligno do couro cabeludo e do pescoço' }, { code: 'C43.5', description: 'Melanoma maligno do tronco' }, { code: 'C43.6', description: 'Melanoma maligno do membro superior, incluindo ombro' }, { code: 'C43.7', description: 'Melanoma maligno do membro inferior, incluindo quadril' }, { code: 'C43.8', description: 'Melanoma maligno invasivo da pele' }, { code: 'C43.9', description: 'Melanoma maligno de pele, não especificado' },
+                { code: 'C44.0', description: 'Pele do lábio' }, { code: 'C44.1', description: 'Pele da pálpebra, incluindo o canto' }, { code: 'C44.2', description: 'Pele da orelha e do conduto auditivo externo' }, { code: 'C44.3', description: 'Pele de outras partes e de partes não especificadas da face' }, { code: 'C44.4', description: 'Pele do couro cabeludo e do pescoço' }, { code: 'C44.5', description: 'Pele do tronco' }, { code: 'C44.6', description: 'Pele do membro superior, incluindo ombro' }, { code: 'C44.7', description: 'Pele do membro inferior, incluindo quadril' }, { code: 'C44.8', description: 'Lesão invasiva da pele' }, { code: 'C44.9', description: 'Neoplasia maligna da pele' },
+                { code: 'C45.0', description: 'Mesotelioma da pleura' }, { code: 'C45.1', description: 'Mesotelioma do peritônio' }, { code: 'C45.2', description: 'Mesotelioma do pericárdio' }, { code: 'C45.7', description: 'Mesotelioma de outras localizações' }, { code: 'C45.9', description: 'Mesotelioma, não especificado' },
+                { code: 'C46.0', description: 'Sarcoma de Kaposi da pele' }, { code: 'C46.1', description: 'Sarcoma de Kaposi de tecidos moles' }, { code: 'C46.2', description: 'Sarcoma de Kaposi do palato' }, { code: 'C46.3', description: 'Sarcoma de Kaposi dos gânglios linfáticos' }, { code: 'C46.7', description: 'Sarcoma de Kaposi de outras localizações' }, { code: 'C46.8', description: 'Sarcoma de Kaposi de múltiplos órgãos' }, { code: 'C46.9', description: 'Sarcoma de Kaposi, não especificado' },
+                { code: 'C47.0', description: 'Nervos periféricos da cabeça, face e pescoço' }, { code: 'C47.1', description: 'Nervos periféricos dos membros superiores, incluindo ombro' }, { code: 'C47.2', description: 'Nervos periféricos dos membros inferiores, incluindo quadril' }, { code: 'C47.3', description: 'Nervos periféricos do tórax' }, { code: 'C47.4', description: 'Nervos periféricos do abdome' }, { code: 'C47.5', description: 'Nervos periféricos da pelve' }, { code: 'C47.6', description: 'Nervos periféricos do tronco' }, { code: 'C47.8', description: 'Lesão invasiva dos nervos periféricos e do sistema nervoso autônomo' }, { code: 'C47.9', description: 'Nervos periféricos e sistema nervoso autônomo' },
+                { code: 'C48.0', description: 'Retroperitônio' }, { code: 'C48.1', description: 'Partes especificadas do peritônio' }, { code: 'C48.2', description: 'Peritônio' }, { code: 'C48.8', description: 'Lesão invasiva dos tecidos moles do retroperitônio e do peritônio' },
+                { code: 'C49.0', description: 'Tecido conjuntivo e tecidos moles da cabeça, face e pescoço' }, { code: 'C49.1', description: 'Tecido conjuntivo e tecidos moles dos membros superiores, incluindo ombro' }, { code: 'C49.2', description: 'Tecido conjuntivo e tecidos moles dos membros inferiores, incluindo quadril' }, { code: 'C49.3', description: 'Tecido conjuntivo e tecidos moles do tórax' }, { code: 'C49.4', description: 'Tecido conjuntivo e tecidos moles do abdome' }, { code: 'C49.5', description: 'Tecido conjuntivo e tecidos moles da pelve' }, { code: 'C49.6', description: 'Tecido conjuntivo e tecidos moles do tronco' }, { code: 'C49.8', description: 'Lesão invasiva do tecido conjuntivo e dos tecidos moles' }, { code: 'C49.9', description: 'Neoplasia maligna do tecido conjuntivo e tecidos moles' },
+                { code: 'C50.0', description: 'Mamilo e aréola' }, { code: 'C50.1', description: 'Porção central da mama' }, { code: 'C50.2', description: 'Quadrante superior interno da mama' }, { code: 'C50.3', description: 'Quadrante inferior interno da mama' }, { code: 'C50.4', description: 'Quadrante superior externo da mama' }, { code: 'C50.5', description: 'Quadrante inferior externo da mama' }, { code: 'C50.6', description: 'Porção axilar da mama' }, { code: 'C50.8', description: 'Lesão invasiva da mama' }, { code: 'C50.9', description: 'Mama, não especificada' },
+                { code: 'C51.0', description: 'Grandes lábios' }, { code: 'C51.1', description: 'Pequenos lábios' }, { code: 'C51.2', description: 'Clitóris' }, { code: 'C51.8', description: 'Lesão invasiva da vulva' }, { code: 'C51.9', description: 'Vulva, não especificada' },
+                { code: 'C52', description: 'Neoplasia maligna da vagina' }, { code: 'C53.0', description: 'Endocérvix' }, { code: 'C53.1', description: 'Exocérvix' }, { code: 'C53.8', description: 'Lesão invasiva do colo do útero' }, { code: 'C53.9', description: 'Colo do útero, não especificado' },
+                { code: 'C54.0', description: 'Istmo do útero' }, { code: 'C54.1', description: 'Endométrio' }, { code: 'C54.2', description: 'Miométrio' }, { code: 'C54.3', description: 'Fundo do útero' }, { code: 'C54.8', description: 'Lesão invasiva do corpo do útero' }, { code: 'C54.9', description: 'Corpo do útero, não especificado' },
+                { code: 'C55', description: 'Neoplasia maligna do útero, porção não especificada' }, { code: 'C56', description: 'Neoplasia maligna do ovário' },
+                { code: 'C57.0', description: 'Trompa de Falópio' }, { code: 'C57.1', description: 'Ligamento largo' }, { code: 'C57.2', description: 'Ligamento redondo' }, { code: 'C57.3', description: 'Paramétrio' }, { code: 'C57.4', description: 'Anexos uterinos' }, { code: 'C57.7', description: 'Outras partes especificadas dos órgãos genitais femininos' }, { code: 'C57.8', description: 'Lesão invasiva dos órgãos genitais femininos' }, { code: 'C57.9', description: 'Órgão genital feminino, não especificado' },
+                { code: 'C58', description: 'Neoplasia maligna da placenta' }, { code: 'C60.0', description: 'Prepúcio' }, { code: 'C60.1', description: 'Glande' }, { code: 'C60.2', description: 'Corpo do pênis' }, { code: 'C60.8', description: 'Lesão invasiva do pênis' }, { code: 'C60.9', description: 'Pênis, não especificado' },
+                { code: 'C61', description: 'Neoplasia maligna da próstata' }, { code: 'C62.0', description: 'Testículo criptorquídico' }, { code: 'C62.1', description: 'Testículo tópico' }, { code: 'C62.9', description: 'Testículo, sem outras especificações' },
+                { code: 'C63.0', description: 'Epidídimo' }, { code: 'C63.1', description: 'Cordão espermático' }, { code: 'C63.2', description: 'Escroto' }, { code: 'C63.7', description: 'Outros órgãos genitais masculinos especificados' }, { code: 'C63.8', description: 'Lesão invasiva dos órgãos genitais masculinos' }, { code: 'C63.9', description: 'Órgão genital masculino, não especificado' },
+                { code: 'C64', description: 'Neoplasia maligna do rim, exceto pelve renal' }, { code: 'C65', description: 'Neoplasia maligna da pelve renal' }, { code: 'C66', description: 'Neoplasia maligna dos ureteres' },
+                { code: 'C67.0', description: 'Trígono da bexiga' }, { code: 'C67.1', description: 'Cúpula da bexiga' }, { code: 'C67.2', description: 'Parede lateral da bexiga' }, { code: 'C67.3', description: 'Parede anterior da bexiga' }, { code: 'C67.4', description: 'Parede posterior da bexiga' }, { code: 'C67.5', description: 'Colo da bexiga' }, { code: 'C67.6', description: 'Orifício uretérico' }, { code: 'C67.7', description: 'Úraco' }, { code: 'C67.8', description: 'Lesão invasiva da bexiga' }, { code: 'C67.9', description: 'Bexiga, sem outra especificações' },
+                { code: 'C68.0', description: 'Uretra' }, { code: 'C68.1', description: 'Glândula parauretral' }, { code: 'C68.8', description: 'Lesão invasiva dos órgãos urinários' }, { code: 'C68.9', description: 'Órgão urinário, não especificado' },
+                { code: 'C69.0', description: 'Conjuntiva' }, { code: 'C69.1', description: 'Córnea' }, { code: 'C69.2', description: 'Retina' }, { code: 'C69.3', description: 'Coróide' }, { code: 'C69.4', description: 'Corpo ciliar' }, { code: 'C69.5', description: 'Glândula e canal lacrimal' }, { code: 'C69.6', description: 'Órbita' }, { code: 'C69.8', description: 'Lesão invasiva do olho e anexos' }, { code: 'C69.9', description: 'Olho, não especificado' },
+                { code: 'C70.0', description: 'Meninges cerebrais' }, { code: 'C70.1', description: 'Meninges espinhais' }, { code: 'C70.9', description: 'Meninge, não especificada' },
+                { code: 'C71.0', description: 'Cérebro, exceto lobos e ventrículos' }, { code: 'C71.1', description: 'Lobo frontal' }, { code: 'C71.2', description: 'Lobo temporal' }, { code: 'C71.3', description: 'Lobo parietal' }, { code: 'C71.4', description: 'Lobo occipital' }, { code: 'C71.5', description: 'Ventrículo cerebral' }, { code: 'C71.6', description: 'Cerebelo' }, { code: 'C71.7', description: 'Tronco cerebral' }, { code: 'C71.8', description: 'Lesão invasiva do encéfalo' }, { code: 'C71.9', description: 'Encéfalo, não especificado' },
+                { code: 'C72.0', description: 'Medula espinhal' }, { code: 'C72.1', description: 'Cauda eqüina' }, { code: 'C72.2', description: 'Nervo olfativo' }, { code: 'C72.3', description: 'Nervo óptico' }, { code: 'C72.4', description: 'Nervo acústico' }, { code: 'C72.5', description: 'Outros nervos cranianos e os não especificados' }, { code: 'C72.8', description: 'Lesão invasiva do encéfalo e de outras partes do sistema nervoso central' }, { code: 'C72.9', description: 'Sistema nervoso central, não especificado' },
+                { code: 'C73', description: 'Neoplasia maligna da glândula tireóide' }, { code: 'C74.0', description: 'Córtex da supra-renal' }, { code: 'C74.1', description: 'Medula da supra-renal' }, { code: 'C74.9', description: 'Glândula supra-renal, não especificada' },
+                { code: 'C75.0', description: 'Glândula paratireóide' }, { code: 'C75.1', description: 'Glândula hipófise (pituitária)' }, { code: 'C75.2', description: 'Conduto craniofaríngeo' }, { code: 'C75.3', description: 'Glândula pineal' }, { code: 'C75.4', description: 'Corpo carotídeo' }, { code: 'C75.5', description: 'Corpo aórtico e outros paraganglios' }, { code: 'C75.8', description: 'Comprometimento pluriglandular, sem outra especificação' }, { code: 'C75.9', description: 'Glândula endócrina' },
+                { code: 'C76.0', description: 'Cabeça, face e pescoço' }, { code: 'C76.1', description: 'Tórax' }, { code: 'C76.2', description: 'Abdome' }, { code: 'C76.3', description: 'Pelve' }, { code: 'C76.4', description: 'Membro superior' }, { code: 'C76.5', description: 'Membro inferior' }, { code: 'C76.7', description: 'Outras localizações mal definidas' }, { code: 'C76.8', description: 'Lesão invasiva de outras localizações e das mal definidas' },
+                { code: 'C77.0', description: 'Gânglios linfáticos da cabeça, face e pescoço' }, { code: 'C77.1', description: 'Gânglios linfáticos intratorácicos' }, { code: 'C77.2', description: 'Gânglios linfáticos intra-abdominais' }, { code: 'C77.3', description: 'Gânglios linfáticos axilares e dos membros superiores' }, { code: 'C77.4', description: 'Gânglios linfáticos inguinais e dos membros inferiores' }, { code: 'C77.5', description: 'Gânglios linfáticos intrapélvicos' }, { code: 'C77.8', description: 'Gânglios linfáticos de múltiplas regiões' }, { code: 'C77.9', description: 'Gânglio linfático não especificado' },
+                { code: 'C78.0', description: 'Neoplasia maligna secundária dos pulmões' }, { code: 'C78.1', description: 'Neoplasia maligna secundária do mediastino' }, { code: 'C78.2', description: 'Neoplasia maligna secundária da pleura' }, { code: 'C78.3', description: 'Neoplasia maligna secundária de outros órgãos respiratórios e não especificados' }, { code: 'C78.4', description: 'Neoplasia maligna secundária do intestino delgado' }, { code: 'C78.5', description: 'Neoplasia maligna secundária do intestino grosso e do reto' }, { code: 'C78.6', description: 'Neoplasia maligna secundária do retroperitônio e do peritônio' }, { code: 'C78.7', description: 'Neoplasia maligna secundária do fígado' }, { code: 'C78.8', description: 'Neoplasia maligna secundária de outros órgãos digestivos e não especificados' },
+                { code: 'C79.0', description: 'Neoplasia maligna secundária do rim e da pelve renal' }, { code: 'C79.1', description: 'Neoplasia maligna secundária da bexiga, de outro órgão urinário e não especificado' }, { code: 'C79.2', description: 'Neoplasia maligna secundária da pele' }, { code: 'C79.3', description: 'Neoplasia maligna secundária do encéfalo e das meninges cerebrais' }, { code: 'C79.4', description: 'Neoplasia maligna secundária de outras partes do sistema nervoso e não especificadas' }, { code: 'C79.5', description: 'Neoplasia maligna secundária dos ossos e da medula óssea' }, { code: 'C79.6', description: 'Neoplasia maligna secundária do ovário' }, { code: 'C79.7', description: 'Neoplasia maligna secundária das glândulas supra-renais (adrenais)' }, { code: 'C79.8', description: 'Neoplasia maligna secundária de outra localização especificada' },
+                { code: 'C80', description: 'Neoplasia maligna, sem especificação de localização' }, { code: 'C81.0', description: 'Predominância linfocítica' }, { code: 'C81.1', description: 'Esclerose nodular' }, { code: 'C81.2', description: 'Celularidade mista' }, { code: 'C81.3', description: 'Depleção linfocítica' }, { code: 'C81.7', description: 'Outra forma da doença de Hodgkin' }, { code: 'C81.9', description: 'Doença de Hodgkin, não especificada' },
+                { code: 'C82.0', description: 'Pequenas células clivadas, folicular' }, { code: 'C82.1', description: 'Misto, de pequenas e grandes células clivadas, folicular' }, { code: 'C82.2', description: 'Grandes células, folicular' }, { code: 'C82.7', description: 'Outros tipos de linfoma não-Hodgkin, folicular' }, { code: 'C82.9', description: 'Linfoma não-Hodgkin, folicular, não especificado' },
+                { code: 'C83.0', description: 'Pequenas células (difuso)' }, { code: 'C83.1', description: 'Pequenas células clivadas (difuso)' }, { code: 'C83.2', description: 'Misto, de pequenas e grandes células (difuso)' }, { code: 'C83.3', description: 'Grandes células (difuso)' }, { code: 'C83.4', description: 'Imunoblástico (difuso)' }, { code: 'C83.5', description: 'Linfoblástico (difuso)' }, { code: 'C83.6', description: 'Indiferenciado (difuso)' }, { code: 'C83.7', description: 'Tumor de Burkitt' }, { code: 'C83.8', description: 'Outros tipos de linfoma não-Hodgkin difuso' }, { code: 'C83.9', description: 'Linfoma não-Hodgkin difuso, não especificado' },
+                { code: 'C84.0', description: 'Micose fungóide' }, { code: 'C84.1', description: 'Doença de Sézary' }, { code: 'C84.2', description: 'Linfoma da zona T' }, { code: 'C84.3', description: 'Linfoma linfoepitelióide' }, { code: 'C84.4', description: 'Linfoma de células T, periférico' }, { code: 'C84.5', description: 'Outros linfomas de células T e os não especificados' },
+                { code: 'C85.0', description: 'Linfossarcoma' }, { code: 'C85.1', description: 'Linfoma de células B, não especificado' }, { code: 'C85.7', description: 'Outros tipos especificados de linfoma não-Hodgkin' }, { code: 'C85.9', description: 'Linfoma não-Hodgkin de tipo não especificado' },
+                { code: 'C88.0', description: 'Macroglobulinemia de Waldenström' }, { code: 'C88.1', description: 'Doença de cadeia pesada alfa' }, { code: 'C88.2', description: 'Doença de cadeia pesada gama' }, { code: 'C88.3', description: 'Doença imunoproliferativa do intestino delgado' }, { code: 'C88.7', description: 'Outras doenças imunoproliferativas malignas' }, { code: 'C88.9', description: 'Doença imunoproliferativa maligna, não especificada' },
+                { code: 'C90.0', description: 'Mieloma múltiplo' }, { code: 'C90.1', description: 'Leucemia plasmocitária' }, { code: 'C90.2', description: 'Plasmocitoma extramedular' },
+                { code: 'C91.0', description: 'Leucemia linfoblástica aguda' }, { code: 'C91.1', description: 'Leucemia linfocítica crônica' }, { code: 'C91.2', description: 'Leucemia linfocítica subaguda' }, { code: 'C91.3', description: 'Leucemia pró-linfocítica' }, { code: 'C91.4', description: 'Leucemia de células pilosas' }, { code: 'C91.5', description: 'Leucemia de células T do adulto' }, { code: 'C91.7', description: 'Outras leucemias linfóides' }, { code: 'C91.9', description: 'Leucemia linfóide não especificada' },
+                { code: 'C92.0', description: 'Leucemia mielóide aguda' }, { code: 'C92.1', description: 'Leucemia mielóide crônica' }, { code: 'C92.2', description: 'Leucemia mielóide subaguda' }, { code: 'C92.3', description: 'Sarcoma mielóide' }, { code: 'C92.4', description: 'Leucemia pró-mielocítica aguda' }, { code: 'C92.5', description: 'Leucemia mielomonocítica aguda' }, { code: 'C92.7', description: 'Outras leucemias mielóides' }, { code: 'C92.9', description: 'Leucemia mielóide, não especificada' },
+                { code: 'C93.0', description: 'Leucemia monocítica aguda' }, { code: 'C93.1', description: 'Leucemia monocítica crônica' }, { code: 'C93.2', description: 'Leucemia monocítica subaguda' }, { code: 'C93.7', description: 'Outras leucemias monocíticas' }, { code: 'C93.9', description: 'Leucemia monocítica, não especificada' },
+                { code: 'C94.0', description: 'Eritremia e eritroleucemia agudas' }, { code: 'C94.1', description: 'Eritremia crônica' }, { code: 'C94.2', description: 'Leucemia megacarioblástica aguda' }, { code: 'C94.3', description: 'Leucemia de mastócitos' }, { code: 'C94.4', description: 'Panmielose aguda' }, { code: 'C94.5', description: 'Mielofibrose aguda' }, { code: 'C94.7', description: 'Outras leucemias especificadas' },
+                { code: 'C96.7', description: 'Outras neoplasias malignas especificadas dos tecidos linfático, hematopoético e tecidos correlatos' },
+                { code: 'C96.9', description: 'Neoplasia maligna dos tecidos linfático, hematopoético e tecidos correlatos, não especificada' },
+                { code: 'C97', description: 'Neoplasias malignas de localizações múltiplas independentes (primárias)' },
+             ];
+             const select = document.getElementById('cid-selection');
+             cidList.forEach(cid => {
+                const option = document.createElement('option');
+                option.value = cid.code;
+                option.dataset.diagnosis = cid.description;
+                option.textContent = `${cid.code} - ${cid.description}`;
+                select.appendChild(option);
+             });
+        });
+
+        document.getElementById('preview-btn').addEventListener('click', () => generatePdf(true));
+        document.getElementById('generate-btn').addEventListener('click', () => generatePdf(false));
+        document.getElementById('close-modal-btn').addEventListener('click', () => document.getElementById('preview-modal').classList.add('hidden'));
+        clearBtn.addEventListener('click', clearAllData);
+    </script>
+</body>
+</html>
+
+
